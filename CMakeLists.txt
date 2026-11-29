@@ -8,6 +8,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_executable(skyro_wtf WIN32
     src/skyro_wtf.cpp
     src/tp_guard_lua.h
+    src/job_feed.h
+    src/job_parse.h
     vendor/imgui/imgui.cpp
     vendor/imgui/imgui_draw.cpp
     vendor/imgui/imgui_tables.cpp
@@ -34,6 +36,8 @@ target_link_libraries(skyro_wtf PRIVATE
     dxgi
     d3dcompiler
     dwmapi
+    shell32
+    ole32
 )
 
 add_custom_command(TARGET skyro_wtf POST_BUILD

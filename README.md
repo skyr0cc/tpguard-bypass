@@ -24,7 +24,8 @@ Tutorial video: [media/tpguard-tutorial.mp4](https://github.com/skyr0cc/tpguard-
 - No `readfile`, no `listfiles`, no startup sweep, no replay of saved logs. Files are outputs only.
 - Both `REJOIN` and `RECONNECT` force the current server through the same deep link path.
 - Auto-joiner scripts that expose `__aj_boot` are stopped before a deep link via `set_panel_live(false)`, `stop`, and `shutdown`.
-- GUI is a 600×400 layered Win32 window with a DX11/ImGui renderer and smooth wheel scrolling.
+- GUI is a 640×600 layered Win32 window with a DX11/ImGui renderer and smooth wheel scrolling.
+- GUI reads Roblox Player logs from disk (`%LOCALAPPDATA%\Roblox\logs`), captures every `! Joining game '<jobId>' place <id>` line, and deep-links those jobs. This is the same capture method as `roblox_rejoin_1080p.py`.
 
 ## Build
 
@@ -59,11 +60,22 @@ Each build copies `assets/` next to the executable. The logo is for this README;
 | TOP | Toggles `SetWindowPos` between `HWND_TOPMOST` and `HWND_NOTOPMOST`. |
 | Delay Between Each Join | Defaults to `0.15` seconds. Clamps to `0.01..60.00`. |
 | Retry | Defaults to `10`. Clamps to `1..1000`. |
-| REJOIN | Full-width accent-pulse button. Sends the live-server deep link, then powers off after `1.2` s. |
+| Auto-join new JobIds | With power ON, each newly captured JobId is deep-linked once. A job some other client is already in is skipped. |
+| REJOIN | Sends the deep link for the job the newest in-game client is in (or the newest captured job), then powers off after `1.2` s. |
+| JOIN / COPY | Per captured job: deep-link it now, or copy the JobId. |
+| CLEAR | Empties the captured job list. Old logs are never replayed. |
 | GET LUA SCRIPT | Writes `lua\skyro_wtf.lua` beside the exe with the current delay and retry values. |
 | Scroll | Wheel over the content eases the scroll target. The right rail can be clicked or dragged. |
 
 `Esc` closes the window. Drag the top bar to move it.
+
+## GUI log capture
+
+- Watches the 10 newest `*Player*.log` files and follows each one from its current end. Logs created after start are read from their first line.
+- Existing logs are not replayed. Their last JOIN is used only to know which job that client is in.
+- Partial lines across writes are joined. A leave marker (`NetworkClient:Remove`, `game_leave`, ...) ends the in-game state of that log.
+- Deep links use `roblox://experiences/start?placeId=<id>&gameInstanceId=<job>` through `ShellExecuteW`. The delay and retry settings apply to failed sends.
+- Nothing is injected into Roblox and no game memory is read.
 
 ## Generated Lua
 
@@ -79,7 +91,7 @@ Each build copies `assets/` next to the executable. The logo is for this README;
 - `__odyssey_entry_job` is read at load, on `AUTO ON`, on `RESCAN ODY`, and every 0.25 s; a changed job id goes through the same deep-link path.
 - Every deep link logs which ODY APIs are present before the join.
 - Deep links are parsed from `gameInstanceId` and `placeId` in live data.
-- Captured jobs appear in a small in-game panel with their own `JOIN` button.
+- Captured jobs appear in the GUI's CAPTURED JOBS table with `JOIN` and `COPY` buttons.
 - `AUTO ON`, `RESCAN ODY`, `REJOIN`, `RECONNECT`, and `CLEAR` sit in the Lua panel.
 - Outputs are written to `tp_guard/server.json` and `tp_guard/rejoin.txt`. Nothing is read back.
 - If the executor refuses the scheme, fallbacks run through `ExperienceService`, `TeleportService`, web start, clipboard, and `GuiService`.

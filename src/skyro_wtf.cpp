@@ -21,6 +21,7 @@
 #include "backends/imgui_impl_win32.h"
 #include "backends/imgui_impl_dx11.h"
 #include "tp_guard_lua.h"
+#include "job_feed.h"
 
 #ifdef _MSC_VER
 #pragma comment(lib, "gdiplus.lib")
@@ -37,10 +38,9 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hwnd, UINT msg
 
 namespace {
 
-constexpr int kWindowWidth = 600;
-constexpr int kWindowHeight = 400;
+constexpr int kWindowWidth = 640;
+constexpr int kWindowHeight = 600;
 constexpr int kTopBarHeight = 56;
-constexpr float kContentHeight = 535.0f;
 constexpr float kDefaultDelaySeconds = 0.15f;
 constexpr int kDefaultRetryCount = 10;
 constexpr float kMinDelaySeconds = 0.01f;
@@ -82,6 +82,9 @@ float g_scrollMax = 0.0f;
 std::string g_scriptMessage;
 float g_scriptPulse = 0.0f;
 float g_autoStopTimer = 0.0f;
+float g_contentHeight = 600.0f;     // measured from the last frame
+bool g_autoJoin = true;
+job_feed::JobFeed g_feed;
 
 std::string WideToUtf8(const std::wstring& value) {
     int needed = WideCharToMultiByte(CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
@@ -511,6 +514,74 @@ void DrawTopBar() {
     drawList->AddText(g_fontBold, 16.0f, closePos + ImVec2(9.0f, 3.0f), IM_COL32(255, 245, 250, 255), "x");
 }
 
+std::string ShortJob(const std::string& jobId) {
+    if (jobId.size() <= 18) return jobId;
+    return jobId.substr(0, 8) + "..." + jobId.substr(jobId.size() - 8);
+}
+
+bool IsActiveJob(const std::vector<job_feed::ActiveJob>& active, const std::string& jobId) {
+    for (const job_feed::ActiveJob& entry : active) {
+        if (entry.jobId == jobId) return true;
+    }
+    return false;
+}
+
+void DrawStatusRow(const job_feed::FeedStatus& feed, size_t jobCount, const std::vector<job_feed::ActiveJob>& active) {
+    if (!feed.logFolderFound) {
+        ImGui::TextColored(ImVec4(1.0f, 0.50f, 0.56f, 1.0f), "Logs folder missing: %s",
+                           job_feed::WideToUtf8Small(feed.folder).c_str());
+    } else if (feed.logsWatched == 0) {
+        ImGui::TextColored(ImVec4(1.0f, 0.86f, 0.46f, 1.0f), "No Player log yet - start a Roblox client");
+    } else {
+        ImGui::TextColored(ImVec4(0.66f, 1.0f, 0.82f, 1.0f), "Watching %zu log file(s)", feed.logsWatched);
+    }
+    ImGui::TextDisabled("Jobs: %zu   In game: %zu   Auto: %s", jobCount, active.size(), g_autoJoin ? "ON" : "OFF");
+}
+
+void DrawJobsTable(const std::vector<job_feed::CapturedJob>& jobs, const std::vector<job_feed::ActiveJob>& active) {
+    if (jobs.empty()) {
+        ImGui::TextDisabled("No JobIds yet. Join a server in any Roblox client and it appears here.");
+        return;
+    }
+    const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp;
+    if (!ImGui::BeginTable("jobs_table", 4, flags)) return;
+    ImGui::TableSetupColumn("TIME", ImGuiTableColumnFlags_WidthFixed, 62.0f);
+    ImGui::TableSetupColumn("PLACE", ImGuiTableColumnFlags_WidthFixed, 96.0f);
+    ImGui::TableSetupColumn("JOB", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn("ACTIONS", ImGuiTableColumnFlags_WidthFixed, 118.0f);
+
+    for (const job_feed::CapturedJob& job : jobs) {
+        ImGui::TableNextRow();
+        ImGui::PushID(static_cast<int>(job.seq & 0x7fffffffULL));
+
+        ImGui::TableSetColumnIndex(0);
+        ImGui::Text("%02d:%02d:%02d", job.seenAt.wHour, job.seenAt.wMinute, job.seenAt.wSecond);
+
+        ImGui::TableSetColumnIndex(1);
+        ImGui::Text("%llu", static_cast<unsigned long long>(job.placeId));
+
+        ImGui::TableSetColumnIndex(2);
+        ImGui::TextUnformatted(ShortJob(job.jobId).c_str());
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\nlog: %s", job.jobId.c_str(), job.logName.c_str());
+        if (IsActiveJob(active, job.jobId)) {
+            ImGui::TextColored(ImVec4(0.66f, 1.0f, 0.82f, 1.0f), "in game");
+        } else if (job.sent) {
+            ImGui::TextDisabled("sent");
+        }
+
+        ImGui::TableSetColumnIndex(3);
+        if (ImGui::SmallButton("JOIN")) {
+            g_feed.JoinJob(job.seq, g_delaySeconds, g_retryCount);
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("COPY")) {
+            ImGui::SetClipboardText(job.jobId.c_str());
+        }
+        ImGui::PopID();
+    }
+    ImGui::EndTable();
+}
+
 void DrawInterface() {
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
     ImGui::SetNextWindowSize(ImVec2(static_cast<float>(g_windowWidth), static_cast<float>(g_windowHeight)));
@@ -527,7 +598,7 @@ void DrawInterface() {
     const ImVec2 contentSize(g_windowWidth - 40.0f, g_windowHeight - kTopBarHeight - 32.0f);
     const ImVec2 contentEnd = contentStart + contentSize;
 
-    g_scrollMax = std::max(0.0f, kContentHeight - contentSize.y);
+    g_scrollMax = std::max(0.0f, g_contentHeight - contentSize.y);
     if (ImGui::IsMouseHoveringRect(contentStart, contentEnd)) {
         g_scrollTarget = std::clamp(g_scrollTarget - g_pendingWheel * kScrollStep, 0.0f, g_scrollMax);
     }
@@ -549,6 +620,14 @@ void DrawInterface() {
         }
     }
 
+    g_delaySeconds = std::clamp(g_delaySeconds, kMinDelaySeconds, kMaxDelaySeconds);
+    g_retryCount = std::clamp(g_retryCount, kMinRetryCount, kMaxRetryCount);
+
+    const std::vector<job_feed::CapturedJob> jobs = g_feed.Jobs();
+    const job_feed::FeedStatus feed = g_feed.Status();
+    const std::vector<job_feed::ActiveJob> active = g_feed.ActiveJobs();
+    g_feed.Tick(g_serverOn && g_autoJoin, g_delaySeconds, g_retryCount);
+
     ImGui::SetCursorScreenPos(contentStart);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
     ImGui::BeginChild("content", contentSize, 0,
@@ -557,30 +636,36 @@ void DrawInterface() {
 
     ImGui::TextColored(AccentColor(), "TP GUARD BI PASS");
     ImGui::PushFont(g_fontBold);
-    ImGui::Text("Rejoin");
+    ImGui::Text("Odyssey Rejoin");
     ImGui::PopFont();
-    ImGui::TextDisabled("Set the timing, then run the rejoin.");
-
+    ImGui::TextDisabled("Reads JobIds from your Roblox logs and deep-links them.");
     ImGui::Spacing();
 
-    BeginCard("timing_card", ImVec2(-1.0f, 150.0f));
+    DrawStatusRow(feed, jobs.size(), active);
+    ImGui::Spacing();
+
+    const float halfWidth = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+    const float cardHeight = 204.0f;
+
+    BeginCard("timing_card", ImVec2(halfWidth, cardHeight));
     ImGui::TextColored(AccentColor(), "TIMING");
-    g_delaySeconds = std::clamp(g_delaySeconds, kMinDelaySeconds, kMaxDelaySeconds);
-    g_retryCount = std::clamp(g_retryCount, kMinRetryCount, kMaxRetryCount);
-
     ImGui::Text("Delay Between Each Join");
-    ImGui::SetNextItemWidth(-76.0f);
+    ImGui::SetNextItemWidth(-70.0f);
     ImGui::InputFloat("##delay", &g_delaySeconds, 0.01f, 0.01f, "%.2f", ImGuiInputTextFlags_CharsDecimal);
-    ImGui::SameLine();
-    ImGui::TextDisabled("sec");
-
+    ImGui::TextDisabled("seconds, retries wait this long");
     ImGui::Text("Retry");
-    ImGui::SetNextItemWidth(-76.0f);
+    ImGui::SetNextItemWidth(-70.0f);
     ImGui::InputInt("##retry", &g_retryCount, 0, 0);
-    ImGui::SameLine();
-    ImGui::TextDisabled("times");
+    ImGui::TextDisabled("attempts per deep link");
     EndCard();
 
+    ImGui::SameLine();
+
+    BeginCard("control_card", ImVec2(-1.0f, cardHeight));
+    ImGui::TextColored(AccentColor(), "CONTROL");
+    ImGui::Checkbox("Auto-join new JobIds", &g_autoJoin);
+    ImGui::TextDisabled(g_serverOn ? "Power ON: each new JobId is joined once."
+                                   : "Power OFF: auto-join is paused.");
     ImGui::Spacing();
 
     ImGui::BeginDisabled(!g_serverOn);
@@ -592,31 +677,14 @@ void DrawInterface() {
         if (g_rejoinPulse < 0.0f) g_rejoinPulse = 0.0f;
     }
     if (PrimaryButton("REJOIN", ImVec2(-1.0f, 34.0f))) {
-        g_rejoinPulse = 1.0f;
-        g_autoStopTimer = 1.2f;
+        if (g_feed.RejoinCurrent(g_delaySeconds, g_retryCount)) {
+            g_rejoinPulse = 1.0f;
+            g_autoStopTimer = 1.2f;
+        } else {
+            g_scriptMessage = "No JobId yet - join a server in a Roblox client first.";
+        }
     }
     ImGui::EndDisabled();
-
-    ImGui::Spacing();
-
-    BeginCard("instructions_card", ImVec2(-1.0f, 116.0f));
-    ImGui::TextColored(AccentColor(), "START");
-    ImGui::TextDisabled("1");
-    ImGui::SameLine(34.0f);
-    ImGui::Text("Power is ON at launch - no click needed.");
-    ImGui::TextDisabled("2");
-    ImGui::SameLine(34.0f);
-    ImGui::Text("Set delay and retry, then press REJOIN.");
-    ImGui::TextDisabled("3");
-    ImGui::SameLine(34.0f);
-    ImGui::Text("Join sends and power turns off.");
-    EndCard();
-
-    ImGui::Spacing();
-
-    BeginCard("aj_list_card", ImVec2(-1.0f, 46.0f));
-    ImGui::TextColored(AccentColor(), "SUPPORTED AJ LIST: ODYSEY (confirmed)");
-    EndCard();
 
     ImGui::Spacing();
 
@@ -633,11 +701,30 @@ void DrawInterface() {
                               : "Could not write lua\\skyro_wtf.lua.";
         g_scriptPulse = 1.0f;
     }
+    EndCard();
 
-    if (!g_scriptMessage.empty()) {
-        ImGui::Spacing();
-        ImGui::TextDisabled("%s", g_scriptMessage.c_str());
+    ImGui::Spacing();
+
+    ImGui::TextColored(AccentColor(), "CAPTURED JOBS (%zu)", jobs.size());
+    ImGui::SameLine(ImGui::GetContentRegionAvail().x - 56.0f);
+    if (ImGui::SmallButton("CLEAR")) {
+        g_feed.ClearList();
+        g_scriptMessage = "Job list cleared.";
     }
+    DrawJobsTable(jobs, active);
+
+    ImGui::Spacing();
+
+    if (!feed.lastMessage.empty()) ImGui::TextDisabled("%s", feed.lastMessage.c_str());
+    if (!g_scriptMessage.empty()) ImGui::TextDisabled("%s", g_scriptMessage.c_str());
+
+    ImGui::Spacing();
+
+    BeginCard("aj_list_card", ImVec2(-1.0f, 46.0f));
+    ImGui::TextColored(AccentColor(), "SUPPORTED AJ LIST: ODYSEY (confirmed)");
+    EndCard();
+
+    g_contentHeight = std::max(contentSize.y, ImGui::GetCursorPosY() + 12.0f);
 
     ImGui::EndChild();
     ImGui::PopStyleColor();
@@ -646,7 +733,7 @@ void DrawInterface() {
     const float trackTop = contentStart.y + 8.0f;
     const float trackBottom = contentEnd.y - 8.0f;
     const float trackHeight = trackBottom - trackTop;
-    const float thumbHeight = std::max(28.0f, trackHeight * contentSize.y / std::max(1.0f, kContentHeight));
+    const float thumbHeight = std::max(28.0f, trackHeight * contentSize.y / std::max(1.0f, g_contentHeight));
     const float maxTravel = std::max(1.0f, trackHeight - thumbHeight);
     const float thumbY = trackTop + (g_scrollMax > 0.0f ? (g_scrollCurrent / g_scrollMax) : 0.0f) * maxTravel;
 
@@ -764,6 +851,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     ImGui_ImplWin32_Init(g_window);
     ImGui_ImplDX11_Init(g_device, g_context);
 
+    g_feed.Start();
+
     ShowWindow(g_window, SW_SHOW);
     UpdateWindow(g_window);
 
@@ -801,6 +890,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         g_swapChain->Present(1, 0);
     }
 
+    g_feed.Stop();
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
