@@ -43,6 +43,12 @@ make
 ./build.sh
 ```
 
+Host-side checks for the capture logic (runs on Linux, no Windows needed):
+
+```bash
+make test
+```
+
 CMake:
 
 ```bash
@@ -71,11 +77,15 @@ Each build copies `assets/` next to the executable. The logo is for this README;
 
 ## GUI log capture
 
-- Watches the 10 newest `*Player*.log` files and follows each one from its current end. Logs created after start are read from their first line.
-- Existing logs are not replayed. Their last JOIN is used only to know which job that client is in.
+- Every `*Player*.log` in the folder is tracked. A log created after the window opened is read from its first line, so each JOIN in it is new.
+- A log that already existed is followed from its current end. Only JOINs written after the window opened are listed. The current job of that log is read from its tail, so the connection state is right, but its old JOINs never appear in the list.
+- Each log keeps its read position for as long as the file exists. A log that goes quiet and then writes again never replays old JOINs.
 - Partial lines across writes are joined. A leave marker (`NetworkClient:Remove`, `game_leave`, ...) ends the in-game state of that log.
+- Connection state: each running `RobloxPlayerBeta.exe` process is matched to its own log by the start time in the log name (within 5 minutes). A client shows `IN GAME` only while its matched log has a JOIN with no leave after it. `STARTING` means the process is under 60 seconds old and has no log yet. `MENU` means its log exists and it is not in a game. The top bar shows the total.
+- The client name `RobloxPlayerBeta.exe` is the default Roblox player exe name. Launcher, installer and crash-handler exes are excluded. Check the name with `tasklist | findstr /i roblox`.
 - Deep links use `roblox://experiences/start?placeId=<id>&gameInstanceId=<job>` through `ShellExecuteW`. The delay and retry settings apply to failed sends.
 - Nothing is injected into Roblox and no game memory is read.
+- The window opens with a loading screen. It fades out once the first log listing and client scan are done.
 
 ## Generated Lua
 

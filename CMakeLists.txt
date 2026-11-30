@@ -10,6 +10,7 @@ add_executable(skyro_wtf WIN32
     src/tp_guard_lua.h
     src/job_feed.h
     src/job_parse.h
+    src/log_state.h
     vendor/imgui/imgui.cpp
     vendor/imgui/imgui_draw.cpp
     vendor/imgui/imgui_tables.cpp

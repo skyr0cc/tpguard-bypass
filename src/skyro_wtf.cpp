@@ -85,6 +85,11 @@ float g_autoStopTimer = 0.0f;
 float g_contentHeight = 600.0f;     // measured from the last frame
 bool g_autoJoin = true;
 job_feed::JobFeed g_feed;
+float g_uiTime = 0.0f;                  // seconds since the window opened; drives animations
+float g_loadAlpha = 1.0f;               // loading screen opacity, eased to 0 once the feed is ready
+bool g_loadDone = false;
+ImVec4 g_pillColor = ImVec4(1.00f, 0.82f, 0.40f, 1.0f);   // eased toward the connection state color
+constexpr float kMinLoadingSeconds = 1.0f;
 
 std::string WideToUtf8(const std::wstring& value) {
     int needed = WideCharToMultiByte(CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
@@ -445,13 +450,60 @@ bool PrimaryButton(const char* label, ImVec2 size) {
     return clicked;
 }
 
+ImVec4 LerpColor(ImVec4 from, ImVec4 to, float t) {
+    return ImVec4(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t,
+                  from.z + (to.z - from.z) * t, from.w + (to.w - from.w) * t);
+}
+
+ImU32 ColorU32(ImVec4 color, float alpha) {
+    return ImGui::ColorConvertFloat4ToU32(ImVec4(color.x, color.y, color.z, color.w * alpha));
+}
+
+struct PillLook {
+    std::string text;
+    ImVec4 color;
+};
+
+PillLook ConnectionLook(const job_feed::FeedStatus& feed, const std::vector<job_feed::ClientInfo>& clients) {
+    size_t inGame = 0;
+    for (const job_feed::ClientInfo& client : clients) {
+        if (client.state == job_feed::ClientState::InGame) ++inGame;
+    }
+    if (!feed.ready) return PillLook{"STARTING", ImVec4(1.00f, 0.82f, 0.40f, 1.0f)};
+    if (clients.empty()) return PillLook{"NO CLIENT", ImVec4(0.66f, 0.62f, 0.76f, 1.0f)};
+    if (inGame > 0) {
+        char text[32];
+        std::snprintf(text, sizeof(text), "%zu IN GAME", inGame);
+        return PillLook{text, ImVec4(0.45f, 1.00f, 0.72f, 1.0f)};
+    }
+    return PillLook{"IN MENU", ImVec4(0.56f, 0.78f, 1.00f, 1.0f)};
+}
+
+void DrawConnectionPill(const job_feed::FeedStatus& feed, const std::vector<job_feed::ClientInfo>& clients, float width) {
+    ImDrawList* drawList = ImGui::GetWindowDrawList();
+    const PillLook look = ConnectionLook(feed, clients);
+    const float blend = 1.0f - std::exp(-ImGui::GetIO().DeltaTime * 10.0f);
+    g_pillColor = LerpColor(g_pillColor, look.color, blend);
+
+    const ImVec2 min(width - 340.0f, 15.0f);
+    const ImVec2 max = min + ImVec2(132.0f, 26.0f);
+    drawList->AddRectFilled(min, max, ColorU32(g_pillColor, 0.16f), 13.0f);
+    drawList->AddRect(min, max, ColorU32(g_pillColor, 0.50f), 13.0f, 0, 1.0f);
+
+    const float pulse = 0.5f + 0.5f * std::sin(g_uiTime * 3.0f);
+    const ImVec2 dot = min + ImVec2(16.0f, 13.0f);
+    drawList->AddCircleFilled(dot, 4.0f + pulse * 3.0f, ColorU32(g_pillColor, 0.10f + 0.20f * (1.0f - pulse)), 16);
+    drawList->AddCircleFilled(dot, 3.5f, ColorU32(g_pillColor, 1.0f), 16);
+    drawList->AddText(g_fontSmall, 11.0f, min + ImVec2(28.0f, 7.0f), IM_COL32(250, 248, 255, 255), look.text.c_str());
+}
+
 void DrawPowerGlyph(ImDrawList* drawList, ImVec2 center, ImU32 color) {
     drawList->PathArcTo(center, 8.5f, -kPi * 0.5f + 0.45f, kPi * 1.5f - 0.45f, 24);
     drawList->PathStroke(color, 0, 2.0f);
     drawList->AddLine(center + ImVec2(0.0f, -9.0f), center + ImVec2(0.0f, -1.0f), color, 2.0f);
 }
 
-void DrawTopBar() {
+void DrawTopBar(const job_feed::FeedStatus& feed, const std::vector<job_feed::ClientInfo>& clients) {
     ImDrawList* drawList = ImGui::GetWindowDrawList();
     const float width = ImGui::GetWindowWidth();
 
@@ -465,6 +517,8 @@ void DrawTopBar() {
 
     drawList->AddText(g_fontBold, 21.0f, ImVec2(62.0f, 9.0f), IM_COL32(250, 248, 255, 255), "skyro.wtf");
     drawList->AddText(g_fontSmall, 11.0f, ImVec2(63.0f, 34.0f), IM_COL32(180, 166, 202, 255), "TP GUARD BI PASS");
+
+    DrawConnectionPill(feed, clients, width);
 
     ImVec2 powerPos(width - 196.0f, 14.0f);
     ImVec2 powerCenter = powerPos + ImVec2(15.0f, 14.0f);
@@ -526,21 +580,164 @@ bool IsActiveJob(const std::vector<job_feed::ActiveJob>& active, const std::stri
     return false;
 }
 
-void DrawStatusRow(const job_feed::FeedStatus& feed, size_t jobCount, const std::vector<job_feed::ActiveJob>& active) {
-    if (!feed.logFolderFound) {
-        ImGui::TextColored(ImVec4(1.0f, 0.50f, 0.56f, 1.0f), "Logs folder missing: %s",
-                           job_feed::WideToUtf8Small(feed.folder).c_str());
-    } else if (feed.logsWatched == 0) {
-        ImGui::TextColored(ImVec4(1.0f, 0.86f, 0.46f, 1.0f), "No Player log yet - start a Roblox client");
-    } else {
-        ImGui::TextColored(ImVec4(0.66f, 1.0f, 0.82f, 1.0f), "Watching %zu log file(s)", feed.logsWatched);
+ImVec4 StateColor(job_feed::ClientState state) {
+    switch (state) {
+        case job_feed::ClientState::InGame:   return ImVec4(0.45f, 1.00f, 0.72f, 1.0f);
+        case job_feed::ClientState::Menu:     return ImVec4(0.56f, 0.78f, 1.00f, 1.0f);
+        case job_feed::ClientState::Starting: return ImVec4(1.00f, 0.82f, 0.40f, 1.0f);
+        case job_feed::ClientState::NoLog:    return ImVec4(1.00f, 0.50f, 0.56f, 1.0f);
     }
-    ImGui::TextDisabled("Jobs: %zu   In game: %zu   Auto: %s", jobCount, active.size(), g_autoJoin ? "ON" : "OFF");
+    return ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
+}
+
+const char* StateLabel(job_feed::ClientState state) {
+    switch (state) {
+        case job_feed::ClientState::InGame:   return "IN GAME";
+        case job_feed::ClientState::Menu:     return "MENU";
+        case job_feed::ClientState::Starting: return "STARTING";
+        case job_feed::ClientState::NoLog:    return "NO LOG";
+    }
+    return "";
+}
+
+std::string FormatElapsed(ULONGLONG milliseconds) {
+    const unsigned long long seconds = milliseconds / 1000;
+    char buffer[32];
+    if (seconds >= 3600) {
+        std::snprintf(buffer, sizeof(buffer), "%llu:%02llu:%02llu", seconds / 3600, (seconds / 60) % 60, seconds % 60);
+    } else {
+        std::snprintf(buffer, sizeof(buffer), "%02llu:%02llu", seconds / 60, seconds % 60);
+    }
+    return buffer;
+}
+
+// Small filled circle at the start of the next line item.
+void DrawDot(ImVec4 color, float radius) {
+    const float lineHeight = ImGui::GetTextLineHeight();
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    ImGui::GetWindowDrawList()->AddCircleFilled(origin + ImVec2(radius + 1.0f, lineHeight * 0.5f), radius,
+                                                ColorU32(color, 1.0f), 12);
+    ImGui::Dummy(ImVec2(radius * 2.0f + 2.0f, lineHeight));
+    ImGui::SameLine(0.0f, 6.0f);
+}
+
+void DrawConnectionCard(const job_feed::FeedStatus& feed, const std::vector<job_feed::ClientInfo>& clients,
+                        const std::vector<job_feed::CapturedJob>& jobs, size_t inGameCount) {
+    constexpr size_t kMaxRows = 6;
+    const size_t shown = std::min(clients.size(), kMaxRows);
+    const float rowsHeight = static_cast<float>(std::max<size_t>(shown, 1)) * 27.0f +
+                             (clients.size() > kMaxRows ? 27.0f : 0.0f);
+
+    const ImVec4 red(1.00f, 0.50f, 0.56f, 1.0f);
+    const ImVec4 amber(1.00f, 0.82f, 0.40f, 1.0f);
+    const ImVec4 green(0.45f, 1.00f, 0.72f, 1.0f);
+    const ImVec4 blue(0.56f, 0.78f, 1.00f, 1.0f);
+    const ImVec4 grey(0.66f, 0.62f, 0.76f, 1.0f);
+
+    BeginCard("connection_card", ImVec2(-1.0f, 120.0f + rowsHeight));
+    ImGui::TextColored(AccentColor(), "CONNECTION");
+
+    if (!feed.logFolderFound) {
+        DrawDot(red, 4.0f);
+        ImGui::TextColored(red, "Roblox logs folder not found: %s", job_feed::WideToUtf8Small(feed.folder).c_str());
+    } else if (!feed.ready) {
+        DrawDot(amber, 4.0f);
+        ImGui::TextColored(amber, "Reading Roblox logs...");
+    } else if (clients.empty()) {
+        DrawDot(grey, 4.0f);
+        ImGui::TextColored(grey, "No Roblox client running. Start one and join a server.");
+    } else if (inGameCount > 0) {
+        DrawDot(green, 4.0f);
+        ImGui::TextColored(green, "Connected: %zu client(s) in a game", inGameCount);
+    } else {
+        DrawDot(blue, 4.0f);
+        ImGui::TextColored(blue, "Roblox running, no client in a game (menu)");
+    }
+
+    char lastCapture[32] = "none yet";
+    if (!jobs.empty()) {
+        std::snprintf(lastCapture, sizeof(lastCapture), "%02d:%02d:%02d",
+                      jobs.front().seenAt.wHour, jobs.front().seenAt.wMinute, jobs.front().seenAt.wSecond);
+    }
+    ImGui::TextDisabled("Watching %zu Player log(s). Last capture: %s", feed.logsWatched, lastCapture);
+    ImGui::TextDisabled("Captured %zu   In game %zu   Auto-join %s", jobs.size(), inGameCount, g_autoJoin ? "ON" : "OFF");
+
+    const ULONGLONG nowTick = GetTickCount64();
+    for (size_t i = 0; i < shown; ++i) {
+        const job_feed::ClientInfo& client = clients[i];
+        const ImVec4 color = StateColor(client.state);
+        DrawDot(color, 4.0f);
+        ImGui::Text("Client %zu   pid %lu", i + 1, static_cast<unsigned long>(client.pid));
+        ImGui::SameLine(0.0f, 14.0f);
+        ImGui::TextColored(color, "%s", StateLabel(client.state));
+        if (client.state == job_feed::ClientState::InGame) {
+            const ULONGLONG elapsed = nowTick >= client.joinedTick ? nowTick - client.joinedTick : 0;
+            ImGui::SameLine(0.0f, 14.0f);
+            ImGui::TextDisabled("job %s  place %llu  %s%s", ShortJob(client.jobId).c_str(),
+                                static_cast<unsigned long long>(client.placeId), FormatElapsed(elapsed).c_str(),
+                                client.joinSeenLive ? "" : " (before start)");
+        } else if (client.state == job_feed::ClientState::Starting) {
+            ImGui::SameLine(0.0f, 14.0f);
+            ImGui::TextDisabled("waiting for its log file");
+        }
+    }
+    if (clients.size() > kMaxRows) ImGui::TextDisabled("+%zu more", clients.size() - kMaxRows);
+    EndCard();
+}
+
+// Full-window loading screen. Stays until the feed is ready, then fades out over a few frames.
+void DrawLoadingScreen(const job_feed::FeedStatus& feed, size_t clientCount, float alpha) {
+    ImDrawList* drawList = ImGui::GetForegroundDrawList();
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    const ImVec2 center = display * 0.5f;
+    const ImVec4 accent = AccentColor();
+    const int textAlpha = static_cast<int>(255.0f * alpha);
+
+    drawList->AddRectFilled(ImVec2(0.0f, 0.0f), display, IM_COL32(10, 4, 20, static_cast<int>(226.0f * alpha)));
+
+    const ImVec2 logoMin = center + ImVec2(-30.0f, -118.0f);
+    drawList->AddRectFilled(logoMin, logoMin + ImVec2(60.0f, 60.0f), ColorU32(accent, alpha), 16.0f);
+    drawList->AddText(g_fontBold, 30.0f, logoMin + ImVec2(19.0f, 11.0f), IM_COL32(255, 255, 255, textAlpha), "S");
+
+    const ImVec2 spinner = center + ImVec2(0.0f, -20.0f);
+    drawList->AddCircle(spinner, 22.0f, ColorU32(accent, 0.18f * alpha), 48, 3.0f);
+    const float start = g_uiTime * 5.0f;
+    drawList->PathArcTo(spinner, 22.0f, start, start + kPi * 1.4f, 40);
+    drawList->PathStroke(ColorU32(accent, alpha), 0, 3.0f);
+
+    auto drawCentered = [drawList, &center](ImFont* font, float size, float y, ImU32 color, const char* text) {
+        const ImVec2 textSize = font->CalcTextSizeA(size, 1.0e9f, 0.0f, text);
+        drawList->AddText(font, size, ImVec2(center.x - textSize.x * 0.5f, y), color, text);
+    };
+    drawCentered(g_fontBold, 18.0f, center.y + 14.0f, IM_COL32(250, 248, 255, textAlpha), "skyro.wtf");
+
+    char status[96];
+    if (feed.ready) {
+        std::snprintf(status, sizeof(status), "Feed ready: %zu log(s), %zu client(s)", feed.logsWatched, clientCount);
+    } else {
+        std::snprintf(status, sizeof(status), "Reading Roblox logs...");
+    }
+    drawCentered(g_fontSmall, 13.0f, center.y + 40.0f, IM_COL32(180, 166, 202, textAlpha), status);
+
+    const float barWidth = 220.0f;
+    const ImVec2 barMin(center.x - barWidth * 0.5f, center.y + 68.0f);
+    drawList->AddRectFilled(barMin, barMin + ImVec2(barWidth, 4.0f), IM_COL32(255, 255, 255, static_cast<int>(26.0f * alpha)), 2.0f);
+    if (feed.ready) {
+        drawList->AddRectFilled(barMin, barMin + ImVec2(barWidth, 4.0f), ColorU32(accent, alpha), 2.0f);
+    } else {
+        const float segment = 70.0f;
+        const float sweep = std::fmod(g_uiTime * 0.9f, 1.0f);
+        const float left = std::max(barMin.x, barMin.x + (barWidth + segment) * sweep - segment);
+        const float right = std::min(barMin.x + barWidth, barMin.x + (barWidth + segment) * sweep);
+        if (right > left) {
+            drawList->AddRectFilled(ImVec2(left, barMin.y), ImVec2(right, barMin.y + 4.0f), ColorU32(accent, alpha), 2.0f);
+        }
+    }
 }
 
 void DrawJobsTable(const std::vector<job_feed::CapturedJob>& jobs, const std::vector<job_feed::ActiveJob>& active) {
     if (jobs.empty()) {
-        ImGui::TextDisabled("No JobIds yet. Join a server in any Roblox client and it appears here.");
+        ImGui::TextDisabled("No new JobIds yet. Only joins made after this window opened are listed.");
         return;
     }
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp;
@@ -592,7 +789,18 @@ void DrawInterface() {
                  ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBringToFrontOnFocus);
     ImGui::PopStyleColor();
 
-    DrawTopBar();
+    const std::vector<job_feed::CapturedJob> jobs = g_feed.Jobs();
+    const job_feed::FeedStatus feed = g_feed.Status();
+    const std::vector<job_feed::ClientInfo> clients = g_feed.Clients();
+    const std::vector<job_feed::ActiveJob> active = g_feed.ActiveJobs();
+
+    const float dt = ImGui::GetIO().DeltaTime;
+    g_uiTime += dt;
+    if (!g_loadDone && feed.ready && g_uiTime >= kMinLoadingSeconds) g_loadDone = true;
+    g_loadAlpha += ((g_loadDone ? 0.0f : 1.0f) - g_loadAlpha) * (1.0f - std::exp(-dt * 7.0f));
+    if (g_loadDone && g_loadAlpha < 0.01f) g_loadAlpha = 0.0f;
+
+    DrawTopBar(feed, clients);
 
     const ImVec2 contentStart(20.0f, kTopBarHeight + 16.0f);
     const ImVec2 contentSize(g_windowWidth - 40.0f, g_windowHeight - kTopBarHeight - 32.0f);
@@ -623,9 +831,6 @@ void DrawInterface() {
     g_delaySeconds = std::clamp(g_delaySeconds, kMinDelaySeconds, kMaxDelaySeconds);
     g_retryCount = std::clamp(g_retryCount, kMinRetryCount, kMaxRetryCount);
 
-    const std::vector<job_feed::CapturedJob> jobs = g_feed.Jobs();
-    const job_feed::FeedStatus feed = g_feed.Status();
-    const std::vector<job_feed::ActiveJob> active = g_feed.ActiveJobs();
     g_feed.Tick(g_serverOn && g_autoJoin, g_delaySeconds, g_retryCount);
 
     ImGui::SetCursorScreenPos(contentStart);
@@ -641,7 +846,7 @@ void DrawInterface() {
     ImGui::TextDisabled("Reads JobIds from your Roblox logs and deep-links them.");
     ImGui::Spacing();
 
-    DrawStatusRow(feed, jobs.size(), active);
+    DrawConnectionCard(feed, clients, jobs, active.size());
     ImGui::Spacing();
 
     const float halfWidth = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
@@ -755,6 +960,7 @@ void DrawInterface() {
     drawList->AddRectFilled(ImVec2(railX - 2.0f, thumbY), ImVec2(railX + 2.0f, thumbY + thumbHeight),
                             railActive ? AccentU32(1.0f) : (railHovered ? AccentU32(0.78f) : AccentU32(0.48f)), 2.0f);
 
+    if (g_loadAlpha > 0.0f) DrawLoadingScreen(feed, clients.size(), g_loadAlpha);
     ImGui::End();
 }
 

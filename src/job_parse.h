@@ -66,6 +66,51 @@ inline bool ParseJoinLine(const std::string& line, JoinEvent& out) {
     return true;
 }
 
+// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's algorithm).
+inline int64_t DaysFromCivil(int64_t year, unsigned month, unsigned day) {
+    year -= month <= 2 ? 1 : 0;
+    const int64_t era = (year >= 0 ? year : year - 399) / 400;
+    const unsigned yearOfEra = static_cast<unsigned>(year - era * 400);
+    const unsigned dayOfYear = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1;
+    const unsigned dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear;
+    return era * 146097 + static_cast<int64_t>(dayOfEra) - 719468;
+}
+
+// Roblox names each client log with the UTC start time of that client:
+// "..._<yyyymmddThhmmssZ>_...". Returns the time as Unix seconds.
+inline bool ParseLogStartUnix(const std::string& name, int64_t& unixSeconds) {
+    auto isDigits = [](const char* text, size_t count) {
+        for (size_t k = 0; k < count; ++k) {
+            if (text[k] < '0' || text[k] > '9') return false;
+        }
+        return true;
+    };
+    auto number = [](const char* text, size_t count) {
+        int64_t value = 0;
+        for (size_t k = 0; k < count; ++k) value = value * 10 + (text[k] - '0');
+        return value;
+    };
+
+    // Needs '_' + 16 characters + '_', so the loop stops 18 bytes before the end.
+    for (size_t i = 0; i + 18 <= name.size(); ++i) {
+        if (name[i] != '_' || name[i + 17] != '_') continue;
+        const char* s = name.c_str() + i + 1;
+        if (!isDigits(s, 8) || s[8] != 'T' || !isDigits(s + 9, 6) || s[15] != 'Z') continue;
+
+        const int64_t year = number(s, 4);
+        const unsigned month = static_cast<unsigned>(number(s + 4, 2));
+        const unsigned day = static_cast<unsigned>(number(s + 6, 2));
+        const int64_t hour = number(s + 9, 2);
+        const int64_t minute = number(s + 11, 2);
+        const int64_t second = number(s + 13, 2);
+        if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 60) continue;
+
+        unixSeconds = DaysFromCivil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second;
+        return true;
+    }
+    return false;
+}
+
 // Lines that mean the client left its game and is back on the menu.
 // Same patterns as LEAVE_RE in roblox_rejoin_1080p.py.
 inline bool IsLeaveLine(const std::string& line) {

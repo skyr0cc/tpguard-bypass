@@ -14,9 +14,9 @@ IMGUI_SOURCES := \
 	vendor/imgui/backends/imgui_impl_dx11.cpp
 
 SOURCES := src/skyro_wtf.cpp $(IMGUI_SOURCES)
-HEADERS := src/tp_guard_lua.h src/job_feed.h src/job_parse.h
+HEADERS := src/tp_guard_lua.h src/job_feed.h src/job_parse.h src/log_state.h
 
-.PHONY: all clean
+.PHONY: all clean test
 
 all: $(TARGET)
 
@@ -27,3 +27,11 @@ $(TARGET): $(SOURCES) $(HEADERS)
 
 clean:
 	rm -rf build
+
+# Host-side checks for the pure capture logic (no Windows needed).
+test: build/feed_logic_test
+	./build/feed_logic_test
+
+build/feed_logic_test: tests/feed_logic_test.cpp src/job_parse.h src/log_state.h
+	mkdir -p build
+	g++ -std=c++17 -Wall -Wextra -Wpedantic -Isrc tests/feed_logic_test.cpp -o build/feed_logic_test
