@@ -252,11 +252,12 @@ public:
 
     std::vector<ClientInfo> Clients() const { return clients_; }
 
-    // The log of the newest client that is in a game: its current job.
+    // The log of the newest client that is in a game: its current job. Only a JOIN seen after
+    // the feed started counts, so REJOIN never targets a job that was already open before.
     bool NewestActiveClient(std::string& jobId, uint64_t& placeId) const {
         const ClientInfo* best = nullptr;
         for (const ClientInfo& client : clients_) {
-            if (client.state != ClientState::InGame) continue;
+            if (client.state != ClientState::InGame || !client.joinSeenLive) continue;
             if (best == nullptr || client.logWriteTicks > best->logWriteTicks) best = &client;
         }
         if (best == nullptr) return false;

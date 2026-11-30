@@ -16,7 +16,7 @@ IMGUI_SOURCES := \
 SOURCES := src/skyro_wtf.cpp $(IMGUI_SOURCES)
 HEADERS := src/tp_guard_lua.h src/job_feed.h src/job_parse.h src/log_state.h
 
-.PHONY: all clean test
+.PHONY: all clean test cli
 
 all: $(TARGET)
 
@@ -29,9 +29,25 @@ clean:
 	rm -rf build
 
 # Host-side checks for the pure capture logic (no Windows needed).
-test: build/feed_logic_test
+test: build/feed_logic_test build/tailer_posix_test
 	./build/feed_logic_test
+	d=$$(mktemp -d) && ./build/tailer_posix_test "$$d"; r=$$?; rm -rf "$$d"; exit $$r
 
 build/feed_logic_test: tests/feed_logic_test.cpp src/job_parse.h src/log_state.h
 	mkdir -p build
 	g++ -std=c++17 -Wall -Wextra -Wpedantic -Isrc tests/feed_logic_test.cpp -o build/feed_logic_test
+
+# macOS and Linux terminal version (same capture rules as the Windows GUI).
+# On a Mac: make cli CXX_HOST=clang++
+CXX_HOST ?= g++
+CLI_SOURCES := src/rejoin_cli.cpp src/posix_feed.h src/job_parse.h src/log_state.h
+
+cli: build/skyro_rejoin
+
+build/skyro_rejoin: $(CLI_SOURCES)
+	mkdir -p build
+	$(CXX_HOST) -std=c++17 -O2 -Wall -Wextra -Wpedantic -Isrc src/rejoin_cli.cpp -o build/skyro_rejoin
+
+build/tailer_posix_test: tests/tailer_posix_test.cpp src/posix_feed.h src/job_parse.h src/log_state.h
+	mkdir -p build
+	$(CXX_HOST) -std=c++17 -Wall -Wextra -Wpedantic -Isrc tests/tailer_posix_test.cpp -o build/tailer_posix_test

@@ -53,9 +53,10 @@ public:
     uint64_t joinedAtMs = 0;         // caller clock (ms) when the current JOIN was seen
     bool joinSeenLive = false;       // true when that JOIN arrived after the feed started
 
-    // Learns the state from the end of an existing file. Emits nothing.
-    // `tail` holds the file bytes from `tailStart` up to `fileSize`. The read position
-    // ends at the start of the unterminated last line, so that line is read again as new text.
+    // Learns the state from the end of an existing file. Emits nothing, and nothing that was
+    // already in the file is ever emitted later: the read position is the file size, and
+    // an unterminated last line counts as old too.
+    // `tail` holds the file bytes from `tailStart` up to `fileSize`.
     void Backfill(const std::string& tail, uint64_t tailStart, uint64_t fileSize, uint64_t nowMs) {
         std::string text = tail;
         if (tailStart > 0) {
@@ -65,8 +66,8 @@ public:
         }
         partial_.clear();
         Consume(text, false, nowMs, nullptr);
-        offset = fileSize - partial_.size();
         partial_.clear();
+        offset = fileSize;
         joinSeenLive = false;
     }
 

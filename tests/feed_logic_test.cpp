@@ -97,16 +97,26 @@ void TestExistingFileBackfillEmitsNothing() {
     Check(log.inGame && log.currentJob == "CUR00003-cccc" && log.currentPlace == 333,
           "backfill learns the current job of an existing log");
     Check(!log.joinSeenLive, "backfilled JOIN is marked as seen before the feed started");
-    Check(log.offset == size - partial.size(), "read position stops at the start of the unterminated line");
+    Check(log.offset == size, "read position is the file size: nothing already in the file is read later");
 
-    // The rest of the partial line plus a new JOIN arrive after the feed started.
+    // The rest of the old partial line plus a new JOIN arrive after the feed started.
     const std::string after = std::string(" ne\n") + kNew;
     std::vector<job_parse::JoinEvent> joins;
-    log.Consume(text.substr(log.offset) + after, true, 800, &joins);
+    log.Consume(after, true, 800, &joins);
     Check((JobIds(joins) == std::vector<std::string>{"NEW00004-dddd"}),
           "after backfill only the JOIN appended later is emitted (no old JOINs)");
     Check(log.inGame && log.currentJob == "NEW00004-dddd" && log.joinSeenLive,
           "state moves to the new JOIN");
+}
+
+void TestUnterminatedOldJoinNeverEmitted() {
+    // A client crashed right after writing a JOIN, before its newline. That JOIN is old.
+    const std::string text = kOld1 + "! Joining game 'CRASH0007' place 8 at x";
+    log_state::LogFile log;
+    log.Backfill(text, 0, text.size(), 1);
+    std::vector<job_parse::JoinEvent> joins;
+    log.Consume("\n", true, 2, &joins);
+    Check(joins.empty(), "an unterminated JOIN already in the file is never emitted when its newline arrives");
 }
 
 void TestTailStartingMidFile() {
@@ -162,6 +172,7 @@ int main() {
     TestNewFileEmitsEverything();
     TestPartialLinesAcrossWrites();
     TestExistingFileBackfillEmitsNothing();
+    TestUnterminatedOldJoinNeverEmitted();
     TestTailStartingMidFile();
     TestRewrittenFileStartsOver();
     TestCreatedAfterStart();

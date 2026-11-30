@@ -58,6 +58,22 @@ cmake --build out --config Release
 
 Each build copies `assets/` next to the executable. The logo is for this README; the GUI backdrop still comes from `assets\login.jpg`.
 
+## macOS and Linux (terminal version)
+
+The GUI is Windows-only (Win32 and DirectX 11). `skyro_rejoin` is the same capture logic as a terminal app.
+
+```bash
+./skyro_rejoin --logs "$HOME/Library/Logs/Roblox"   # macOS default if --logs is omitted
+ROBLOX_LOGS=/path/to/logs ./skyro_rejoin             # Linux: the logs folder must be given
+```
+
+- Lists only JOINs written after the program started. Old JOINs are never listed or joined.
+- Keys: `1`-`9` join that row, `r` rejoin the current job, `a` auto-join on/off, `p` power on/off, `c` clear, `q` quit.
+- Client states and deep links match the Windows GUI. Deep links are opened with `open` (macOS) or `xdg-open` (Linux).
+- The Roblox process name is matched by prefix `RobloxPlayer`. The logs folder on Linux depends on how Roblox is installed (for example a Flatpak or Sober install), so pass it with `--logs`.
+
+Build from source: `make cli` (Linux), or `make cli CXX_HOST=clang++` on a Mac.
+
 ## Controls
 
 | Control | Behaviour |
